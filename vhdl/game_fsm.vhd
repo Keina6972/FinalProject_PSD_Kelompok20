@@ -9,31 +9,35 @@ entity game_fsm is
         clk                 : in  std_logic;
         rst                 : in  std_logic;
 
-        -- inputs
+        -- input controller
         start_enable        : in  std_logic;
         restart_pulse       : in  std_logic;
         hard_mode_switch    : in  std_logic;
         button_valid        : in  std_logic;
-        answer_correct      : in  std_logic;
+        button_code         : in  color_t;
 
-        -- display
+        -- feedback dari modul lain
+        answer_correct      : in  std_logic;
         display_done        : in  std_logic;
         timeout             : in  std_logic;
         current_level       : in  level_t;
-        display_start       : out std_logic;
-        display_length      : out level_t;
 
-        -- game sequence
+        -- kontrol sequence
         game_reset          : out std_logic;
         sequence_clear      : out std_logic;
         random_next         : out std_logic;
         sequence_write_en   : out std_logic;
         sequence_write_addr : out address_t;
-        
-        -- enable input dan validasi
+
+        -- display
+        display_start       : out std_logic;
+        display_length      : out level_t;
+
+        -- validasi input
         input_enable        : out std_logic;
         input_check_enable  : out std_logic;
         check_read_addr     : out address_t;
+        checked_button_code : out color_t;
 
         -- timer
         timer_load          : out std_logic;
@@ -43,10 +47,8 @@ entity game_fsm is
         score_increment     : out std_logic;
         level_increment     : out std_logic;
 
-        -- difficulty
+        -- diff dan status game
         difficulty_mode     : out std_logic;
-
-        -- hasil permainan
         game_over_req       : out std_logic;
         win_req             : out std_logic;
         game_status         : out std_logic_vector(1 downto 0)
@@ -70,52 +72,55 @@ architecture RTL of game_fsm is
         WIN
     );
 
-    signal state_reg       : state_t := IDLE;
-    signal state_next      : state_t := IDLE;
-    signal input_index_reg : address_t := (others => '0');
-    signal difficulty_reg  : std_logic := '0';
+    signal state_reg        : state_t := IDLE;
+    signal state_next       : state_t := IDLE;
+    signal input_index_reg  : address_t := (others => '0');
+    signal button_code_reg  : color_t := RED;
+    signal difficulty_reg   : std_logic := '0';
 
     constant ONE_LEVEL : level_t := to_unsigned(1, level_t'length);
 begin
 
-    --------------------------------------------------------------------
-    -- 1. State register dan internal registers
-    --------------------------------------------------------------------
-    process (clk)
+    -- 1. Regist State
+    process(clk)
     begin
         if rising_edge(clk) then
             if rst = '1' then
                 state_reg       <= IDLE;
                 input_index_reg <= (others => '0');
+                button_code_reg <= RED;
                 difficulty_reg  <= '0';
             else
                 state_reg <= state_next;
 
-                -- set difficulty 
+                -- menentukan diff saat awal game
                 if state_reg = RESET_GAME then
                     difficulty_reg  <= hard_mode_switch;
                     input_index_reg <= (others => '0');
+                    button_code_reg <= RED;
 
-                -- cek sequence dari indeks 0
+                -- membaca sequence dari indeks 0
                 elsif state_reg = START_INPUT_TIMER then
                     input_index_reg <= (others => '0');
 
-                -- kalau jawaban bener lanjut
-                elsif state_reg = CHECK_INPUT then
-                    if answer_correct = '1' then
-                        if input_index_reg < (current_level - ONE_LEVEL) then
-                            input_index_reg <= input_index_reg + 1;
-                        end if;
+                
+                -- menerima button valid dan memindahkan dari menunggu ke cek input
+                elsif state_reg = WAIT_INPUT and button_valid = '1' then
+                    button_code_reg <= button_code;
+
+                -- melanjutkan apabila input sebelumnya valid
+                elsif state_reg = CHECK_INPUT and answer_correct = '1' then
+                    if input_index_reg < (current_level - ONE_LEVEL) then
+                        input_index_reg <= input_index_reg + 1;
                     end if;
                 end if;
             end if;
         end if;
     end process;
 
-    --------------------------------------------------------------------
-    -- 2. logic next state
-    --------------------------------------------------------------------
-    process (
+    -- 2. Next state
+    
+    process(
         state_reg,
         start_enable,
         restart_pulse,
@@ -127,7 +132,7 @@ begin
         input_index_reg
     )
     begin
-        state_next <= state_reg; 
+        state_next <= state_reg;
 
         case state_reg is
             when IDLE =>
@@ -143,25 +148,24 @@ begin
                 end if;
 
             when GAME_OVER | WIN =>
-                if (restart_pulse = '1') and (start_enable = '1') then
+                if restart_pulse = '1' and start_enable = '1' then
                     state_next <= RESET_GAME;
                 elsif start_enable = '0' then
                     state_next <= IDLE;
                 end if;
 
             when others =>
-                -- restart
-                if (restart_pulse = '1') and (start_enable = '1') then
+                -- reset
+                if restart_pulse = '1' and start_enable = '1' then
                     state_next <= RESET_GAME;
 
-                -- switch mati = menyelesaikan game
+                -- switch start off akan memberhentikan game
                 elsif start_enable = '0' then
                     state_next <= IDLE;
 
-                
-                -- timeout terlebih dahulu baru check inout button
-                elsif (timeout = '1') and
-                      ((state_reg = WAIT_INPUT) or (state_reg = CHECK_INPUT)) then
+                -- Timeout 
+                elsif timeout = '1' and
+                      (state_reg = WAIT_INPUT or state_reg = CHECK_INPUT) then
                     state_next <= GAME_OVER;
 
                 else
@@ -189,13 +193,14 @@ begin
                             end if;
 
                         when CHECK_INPUT =>
-                            -- selain 1 maka salah
-                            if answer_correct /= '1' then
-                                state_next <= GAME_OVER;
-                            elsif input_index_reg = (current_level - ONE_LEVEL) then
-                                state_next <= LEVEL_COMPLETE;
+                            if answer_correct = '1' then
+                                if input_index_reg = (current_level - ONE_LEVEL) then
+                                    state_next <= LEVEL_COMPLETE;
+                                else
+                                    state_next <= WAIT_INPUT;
+                                end if;
                             else
-                                state_next <= WAIT_INPUT;
+                                state_next <= GAME_OVER;
                             end if;
 
                         when LEVEL_COMPLETE =>
@@ -214,13 +219,17 @@ begin
                 end if;
         end case;
     end process;
-
-    --------------------------------------------------------------------
-    -- 3. output logic
-    --------------------------------------------------------------------
-    process (state_reg, current_level, input_index_reg, difficulty_reg)
+    
+    -- 3. Logic Output
+    
+    process(
+        state_reg,
+        current_level,
+        input_index_reg,
+        button_code_reg,
+        difficulty_reg
+    )
     begin
-        -- value default
         game_reset          <= '0';
         sequence_clear      <= '0';
         random_next         <= '0';
@@ -232,7 +241,8 @@ begin
 
         input_enable        <= '0';
         input_check_enable  <= '0';
-        check_read_addr     <= (others => '0');
+        check_read_addr     <= input_index_reg;
+        checked_button_code <= button_code_reg;
 
         timer_load          <= '0';
         timer_run           <= '0';
@@ -257,7 +267,7 @@ begin
                 random_next <= '1';
 
             when STORE_COLOR =>
-                sequence_write_en   <= '1';
+                sequence_write_en <= '1';
                 sequence_write_addr <= current_level - ONE_LEVEL;
 
             when START_DISPLAY =>
@@ -276,7 +286,6 @@ begin
 
             when CHECK_INPUT =>
                 input_check_enable <= '1';
-                check_read_addr    <= input_index_reg;
                 timer_run          <= '1';
 
             when LEVEL_COMPLETE =>
